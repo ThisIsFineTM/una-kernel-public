@@ -83,21 +83,31 @@ void BodySubSensorSpo2::sensorRefresh()
         return;
     }
 
-    const uint32_t now = ::Driver::System::GetTimeMs();
     float saturation;
-    bool fresh;
+    uint32_t measuredAt;
     {
         OS::MutexCS locker(mDataMutex);
-        fresh      = mSaturation > 0.0f && (now - mMeasuredAt) <= kMaxAgeMs;
-        saturation = fresh ? mSaturation : 0.0f;
+        if (!mPending) {
+            return;
+        }
+        mPending   = false;
+        saturation = mSaturation;
+        measuredAt = mMeasuredAt;
     }
 
     auto& sample = mDriver.getDataSample();
-    sample.setTimestamp(now);
+    sample.setTimestamp(measuredAt);
     sample.f[SDK::SensorDataParser::Spo2::Field::SATURATION]  = saturation;
     // Uncalibrated, so never more than the lowest non-zero trust
-    sample.f[SDK::SensorDataParser::Spo2::Field::TRUST_LEVEL] = fresh ? 1.0f : 0.0f;
+    sample.f[SDK::SensorDataParser::Spo2::Field::TRUST_LEVEL] = 1.0f;
     mDriver.pushDataSample();
+}
+
+void BodySubSensorSpo2::newConnection()
+{
+    OS::MutexCS locker(mDataMutex);
+    mPending = mSaturation > 0.0f &&
+               (::Driver::System::GetTimeMs() - mMeasuredAt) <= kMaxAgeMs;
 }
 
 void BodySubSensorSpo2::setData(float saturation, uint32_t nowMs)
@@ -105,6 +115,14 @@ void BodySubSensorSpo2::setData(float saturation, uint32_t nowMs)
     OS::MutexCS locker(mDataMutex);
     mSaturation = saturation;
     mMeasuredAt = nowMs;
+    mPending    = true;
+}
+
+void BodySubSensorSpo2::clear()
+{
+    OS::MutexCS locker(mDataMutex);
+    mSaturation = 0.0f;
+    mPending    = false;
 }
 
 } // namespace Sensor

@@ -190,6 +190,18 @@ void Body::updateBodySensorMode()
         LOG_INFO("start the body sensor chip\n");
     }
 
+    if (mMode == Body::OperateMode::DISABLE || mMode == Body::OperateMode::TOUCH_ONLY) {
+        // The accelerometer was off: see it still again before an SpO2 check
+        OS::MutexCS spo2Lock(mSpo2Mutex);
+        mSpo2Scheduler.resetStillness();
+    }
+    if (mMode == Body::OperateMode::DISABLE) {
+        // The chip reports contact afresh after a stop
+        mIsTouched.store(false);
+        // Contact was not watched while stopped, so an old result may be stale
+        mSpo2.clear();
+    }
+
     mMode = newMode;
 
     switch (mMode) {
@@ -311,7 +323,14 @@ void Body::updateSpo2(uint32_t nowMs)
 
     const bool was = mSpo2Scheduler.isMeasuring();
     const bool hasHr = mLastBpm != 0 && (nowMs - mLastBpmAt) <= kSpo2HrMaxAgeMs;
-    const bool is = mSpo2Scheduler.update(nowMs, mSpo2.isActive(), mIsTouched.load(), hasHr);
+    const bool touched = mIsTouched.load();
+    // Activity apps take HEART_RATE_EX: their heart rate is not interrupted
+    const bool wanted = mSpo2.isActive() && !mHeartRateEx.isActive();
+    const bool is = mSpo2Scheduler.update(nowMs, wanted, touched, hasHr);
+    // Waited for, so that the profile switch itself does not clear a result
+    if (mSpo2Scheduler.isContactLost(nowMs, touched)) {
+        mSpo2.clear();
+    }
     if (is != was) {
         LOG_INFO("SpO2 measurement %s\n", is ? "start" : "end");
         mBodySensor.setSpo2(is, mLastBpm);
@@ -322,7 +341,7 @@ void Body::onSpo2(float saturation)
 {
     const uint32_t now = ::Driver::System::GetTimeMs();
     OS::MutexCS lock(mSpo2Mutex);
-    if (mSpo2Scheduler.onReading(now)) {
+    if (mSpo2Scheduler.onReading(now, saturation)) {
         mSpo2.setData(saturation, now);
         mBodySensor.setSpo2(false);
     }
@@ -349,9 +368,14 @@ void Body::publishHr(uint32_t nowMs)
     const uint8_t extBpm   = ex.external.valid ? ex.external.bpm   : 0;
     const uint8_t extTrust = ex.external.valid ? ex.external.trust : 0;
 
-    if (arbBpm != 0 && arbTrust != 0) {
+    // SpO2 takes the wrist's own heart rate, which "External Only" keeps out of
+    // the arbitrated one
+    const bool useOptical = touched && ex.optical.valid && ex.optical.bpm != 0 &&
+                            ex.optical.trust != 0;
+    const uint8_t spo2Bpm = useOptical ? ex.optical.bpm : (arbTrust != 0 ? arbBpm : 0);
+    if (spo2Bpm != 0) {
         OS::MutexCS spo2Lock(mSpo2Mutex);
-        mLastBpm = arbBpm;
+        mLastBpm = spo2Bpm;
         mLastBpmAt = nowMs;
     }
 
@@ -396,6 +420,11 @@ void Body::onSdlNewData(uint16_t                 handle,
             mXLData.pop(dummy, 0);
         }
         mXLData.push(d, 0);
+    }
+
+    {
+        OS::MutexCS spo2Lock(mSpo2Mutex);
+        mSpo2Scheduler.onAccel(::Driver::System::GetTimeMs());
     }
 
     if (hi[0] - lo[0] > kMotionRange || hi[1] - lo[1] > kMotionRange ||

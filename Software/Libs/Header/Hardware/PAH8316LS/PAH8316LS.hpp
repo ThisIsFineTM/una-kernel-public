@@ -102,11 +102,12 @@ public:
     bool disable();
 
     /**
-     * @brief Switch a running sensor between the SpO2 and heart-rate profiles.
+     * @brief Select the SpO2 or heart-rate profile. Never blocks: the worker
+     *        applies the latest selection, at the latest on its next wake.
      * @param on: 'true' for SpO2. No heart rate is measured while it runs.
      * @param heartRate: current heart rate, bpm, which the SpO2 algorithm needs.
      */
-    bool setSpo2(bool on, uint8_t heartRate = 0);
+    void setSpo2(bool on, uint8_t heartRate = 0);
 
 
     bool isTouched();
@@ -249,14 +250,12 @@ private:
             DATA_RDY,
             START,
             STOP,
-            SPO2_ON,
-            SPO2_OFF,
+            PROFILE,    ///< Wake: the selected profile changed
         };
 
         Id id;
         union {
             OperateMode mode;
-            uint8_t heartRate;
         };
     };
 
@@ -268,7 +267,7 @@ private:
 
     void start(OperateMode mode);
     void stop();
-    void switchProfile(bool spo2, uint8_t heartRate);
+    void applyProfile();
     /// Power-up + init sequence shared by start() and recover().
     void powerUp(OperateMode mode);
     /// Data-ready staleness watchdog; run on a bounded-pop timeout.
@@ -301,10 +300,12 @@ private:
 
     PixArtHrSession mHrSession {*this};
     PixArtSpo2Session mSpo2Session;
-    /// The SpO2 profile is selected
+    /// The profile last selected with setSpo2()
+    std::atomic<bool> mSpo2Wanted{false};
+    /// The profile the sensor is running
     bool mSpo2 = false;
     /// Heart rate handed to the SpO2 algorithm
-    uint8_t mSpo2HeartRate = 0;
+    std::atomic<uint8_t> mSpo2HeartRate{0};
 
 };
 

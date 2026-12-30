@@ -148,12 +148,15 @@ bool PAH8316LS::disable()
     return sendCommandToQueue(cmd);
 }
 
-bool PAH8316LS::setSpo2(bool on, uint8_t heartRate)
+void PAH8316LS::setSpo2(bool on, uint8_t heartRate)
 {
+    mSpo2HeartRate = heartRate;
+    mSpo2Wanted = on;
+
+    // Only a wake-up: if the queue is full the worker is awake anyway
     Cmd cmd {};
-    cmd.id = on ? Cmd::Id::SPO2_ON : Cmd::Id::SPO2_OFF;
-    cmd.heartRate = heartRate;
-    return sendCommandToQueue(cmd);
+    cmd.id = Cmd::Id::PROFILE;
+    mCmdQueue.push(cmd, 0);
 }
 
 void PAH8316LS::setAccRange(uint8_t range)
@@ -221,6 +224,8 @@ void PAH8316LS::thread()
     // Main loop
     while (!mThread.shouldStop()) {
 
+        applyProfile();
+
         Cmd cmd {};
         // Bounded wait: on a timeout (no command) run the staleness watchdog.
         // A real STOP/shutdown still arrives as a command and is handled below.
@@ -243,14 +248,6 @@ void PAH8316LS::thread()
 
             case Cmd::Id::STOP:
                 stop();
-                break;
-
-            case Cmd::Id::SPO2_ON:
-                switchProfile(true, cmd.heartRate);
-                break;
-
-            case Cmd::Id::SPO2_OFF:
-                switchProfile(false, 0);
                 break;
 
             case Cmd::Id::DATA_RDY: {
@@ -312,15 +309,11 @@ void PAH8316LS::start(OperateMode mode)
     mStreaming = true;
 }
 
-void PAH8316LS::switchProfile(bool spo2, uint8_t heartRate)
+void PAH8316LS::applyProfile()
 {
-    mSpo2HeartRate = heartRate;
-    if (mSpo2 == spo2) {
-        return;
-    }
-    mSpo2 = spo2;
-
-    if (!mStreaming) {
+    // While stopped, start() picks the selection up
+    const bool wanted = mSpo2Wanted;
+    if (!mStreaming || mSpo2 == wanted) {
         return;
     }
 
@@ -366,6 +359,7 @@ void PAH8316LS::powerUp(OperateMode mode)
     mHrSession.close();
     mSpo2Session.close();
 
+    mSpo2 = mSpo2Wanted;
     const uint8_t  ppgSetting = mSpo2 ? PAH831X_PPG_REG_SETTING_2 : PAH831X_PPG_REG_SETTING_1;
     const uint16_t watermark  = mSpo2 ? skSpo2Watermark : skPpgWatermark;
 
@@ -682,7 +676,7 @@ void PAH8316LS::processAlgo()
                 float spo2 = 0.0f;
                 if (mSpo2Session.process(sd.timePeriod, sd.ppgData, sd.ppgLength,
                                          sd.channelNum, sd.accData, sd.accLength,
-                                         sd.isTouched, mSpo2HeartRate, spo2)
+                                         sd.isTouched, mSpo2HeartRate.load(), spo2)
                         && mpCallback) {
                     mpCallback->onSpo2(spo2);
                 }
