@@ -210,6 +210,7 @@ add_executable(una-host-tests
     kernel/SessionFiles_test.cpp
     kernel/SettingsLocalManager_test.cpp
     kernel/SettingsManagerBase_test.cpp
+    kernel/Spo2Scheduler_test.cpp
     kernel/SleepSchedule_test.cpp
     kernel/SourceStepTrack_test.cpp
     kernel/SourceTick_test.cpp
@@ -227,6 +228,7 @@ target_sources(una-host-tests PRIVATE ${LOCAL_SETTINGS_SOURCE})
 set_source_files_properties(
     kernel/SettingsLocalManager_test.cpp
     kernel/SettingsManagerBase_test.cpp
+    kernel/Spo2Scheduler_test.cpp
     ${LOCAL_SETTINGS_SOURCE}
     PROPERTIES INCLUDE_DIRECTORIES
     "${CMAKE_CURRENT_LIST_DIR}/include/FakeFs;${UNA_KERNEL_ROOT}/Software/Libs/Header/Components/Settings"

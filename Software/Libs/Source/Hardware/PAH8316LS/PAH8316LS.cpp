@@ -148,6 +148,14 @@ bool PAH8316LS::disable()
     return sendCommandToQueue(cmd);
 }
 
+bool PAH8316LS::setSpo2(bool on, uint8_t heartRate)
+{
+    Cmd cmd {};
+    cmd.id = on ? Cmd::Id::SPO2_ON : Cmd::Id::SPO2_OFF;
+    cmd.heartRate = heartRate;
+    return sendCommandToQueue(cmd);
+}
+
 void PAH8316LS::setAccRange(uint8_t range)
 {
     mAccRange = range;
@@ -237,6 +245,14 @@ void PAH8316LS::thread()
                 stop();
                 break;
 
+            case Cmd::Id::SPO2_ON:
+                switchProfile(true, cmd.heartRate);
+                break;
+
+            case Cmd::Id::SPO2_OFF:
+                switchProfile(false, 0);
+                break;
+
             case Cmd::Id::DATA_RDY: {
                 // Process algorithms
                 pah_interrupt_handle();
@@ -296,6 +312,30 @@ void PAH8316LS::start(OperateMode mode)
     mStreaming = true;
 }
 
+void PAH8316LS::switchProfile(bool spo2, uint8_t heartRate)
+{
+    mSpo2HeartRate = heartRate;
+    if (mSpo2 == spo2) {
+        return;
+    }
+    mSpo2 = spo2;
+
+    if (!mStreaming) {
+        return;
+    }
+
+    // Restart with the other profile. Touch state is kept, so that listeners do
+    // not see the watch come off the wrist.
+    mpIntPin->enableInt(false);
+    if (mId != 0) {
+        pah_sensor_stop();
+    }
+    mpIntPin->clearInt();
+    powerUp(mMode);
+    mLastDataReadyTick = OS::GetTimeMs();
+    mTouchHbValid = false;
+}
+
 void PAH8316LS::powerUp(OperateMode mode)
 {
     mpSensEn->set(true);
@@ -324,18 +364,22 @@ void PAH8316LS::powerUp(OperateMode mode)
     pah831x_operate_mode operateMode = static_cast<pah831x_operate_mode>(mode);
 
     mHrSession.close();
+    mSpo2Session.close();
+
+    const uint8_t  ppgSetting = mSpo2 ? PAH831X_PPG_REG_SETTING_2 : PAH831X_PPG_REG_SETTING_1;
+    const uint16_t watermark  = mSpo2 ? skSpo2Watermark : skPpgWatermark;
 
     #if defined(INTERRUPT_DRIVEN)
     pah831x_sensor_start(PAH831X_WORK_DRI , operateMode,
-                         PAH831X_PPG_REG_SETTING_1,
+                         ppgSetting,
                          PAH831X_ECG_REG_SETTING_IDLE,
-                         skPpgWatermark, (float)skSamplePeriod);
+                         watermark, (float)(mSpo2 ? skSpo2SamplePeriod : skSamplePeriod));
 #else
     pah831x_sensor_start(PAH831X_WORK_POLLING,
                          PAH831X_INIT_AUTO_MODE,
-                         PAH831X_PPG_REG_SETTING_1,
+                         ppgSetting,
                          PAH831X_ECG_REG_SETTING_IDLE,
-                         skPpgWatermark,50 );
+                         watermark, 50);
 #endif
 
     mpIntPin->enableInt(true);
@@ -496,6 +540,7 @@ bool PAH8316LS::recover()
         pah_sensor_stop();
     }
     mHrSession.close();
+    mSpo2Session.close();
     // resetState() clears mTouched (via resetData()). watchdogCheck() RELIES on
     // this: after a recovery an Auto session drops into the touch-value heartbeat
     // branch (mTouched == false) with its long freeze window, giving the freshly
@@ -545,6 +590,8 @@ void PAH8316LS::stop()
         pah_sensor_stop();
     }
     mHrSession.close();
+    mSpo2Session.close();
+    mSpo2 = false;
 
     mpLedEn->set(false);
     mpSensEn->set(false);
@@ -629,22 +676,33 @@ void PAH8316LS::processAlgo()
                           startTime, endTime, minSamples, maxSamples, count);
             }
 
-            // Run algorithm
-            mHrSession.process(
-                sd.timePeriod,
-                sd.ppgData,
-                sd.dacData,
-                sd.ppgLength,
-                sd.channelNum,
-                sd.accData,
-                sd.accLength,
-                sd.isTouched,
-                sd.logDataEn != 0,
-                mHr,
-                mTrustLevel
-            );
+            // Run algorithm. A batch queued before a profile switch cannot be
+            // here: the switch empties the queue.
+            if (mSpo2) {
+                float spo2 = 0.0f;
+                if (mSpo2Session.process(sd.timePeriod, sd.ppgData, sd.ppgLength,
+                                         sd.channelNum, sd.accData, sd.accLength,
+                                         sd.isTouched, mSpo2HeartRate, spo2)
+                        && mpCallback) {
+                    mpCallback->onSpo2(spo2);
+                }
+            } else {
+                mHrSession.process(
+                    sd.timePeriod,
+                    sd.ppgData,
+                    sd.dacData,
+                    sd.ppgLength,
+                    sd.channelNum,
+                    sd.accData,
+                    sd.accLength,
+                    sd.isTouched,
+                    sd.logDataEn != 0,
+                    mHr,
+                    mTrustLevel
+                );
 
-            hrChanged = true;
+                hrChanged = true;
+            }
 
             // Return processed sample to pool
             osMemoryPoolFree(mMemoryPoolId, oldSample);
@@ -665,6 +723,7 @@ void PAH8316LS::processAlgo()
         if (!ppgState) {
             clearPool();
             mHrSession.close();
+            mSpo2Session.close();
         }
     }
 
