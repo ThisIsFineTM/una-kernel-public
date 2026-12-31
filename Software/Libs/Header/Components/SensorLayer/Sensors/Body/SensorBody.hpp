@@ -124,7 +124,7 @@ namespace Sensor
         static constexpr uint32_t kHrTickMs = 1000;
 
         /// Run the SpO2 schedule and select the sensor's profile to match
-        void updateSpo2(uint32_t nowMs);
+        void updateSpo2();
 
         /// A heart rate older than this is not handed to the SpO2 algorithm
         static constexpr uint32_t kSpo2HrMaxAgeMs = 60000;

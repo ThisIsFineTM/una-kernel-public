@@ -309,17 +309,19 @@ void Body::hrTickCallback(void * /* arg */)
 {
     // Periodic re-evaluation only — no chip access, so this never contends with
     // the mode mutex. Lets the arbiter abandon a stale source between samples.
-    const uint32_t now = ::Driver::System::GetTimeMs();
     {
         OS::MutexCS lock(mHrMutex);
-        publishHr(now);
+        publishHr(::Driver::System::GetTimeMs());
     }
-    updateSpo2(now);
+    updateSpo2();
 }
 
-void Body::updateSpo2(uint32_t nowMs)
+void Body::updateSpo2()
 {
     OS::MutexCS lock(mSpo2Mutex);
+    // Read under the lock: a time before one another thread has just stored
+    // would make that one look very old
+    const uint32_t nowMs = ::Driver::System::GetTimeMs();
 
     const bool was = mSpo2Scheduler.isMeasuring();
     const bool hasHr = mLastBpm != 0 && (nowMs - mLastBpmAt) <= kSpo2HrMaxAgeMs;
@@ -339,8 +341,8 @@ void Body::updateSpo2(uint32_t nowMs)
 
 void Body::onSpo2(float saturation)
 {
-    const uint32_t now = ::Driver::System::GetTimeMs();
     OS::MutexCS lock(mSpo2Mutex);
+    const uint32_t now = ::Driver::System::GetTimeMs();
     if (mSpo2Scheduler.onReading(now, saturation)) {
         mSpo2.setData(saturation, now);
         mBodySensor.setSpo2(false);
@@ -369,14 +371,14 @@ void Body::publishHr(uint32_t nowMs)
     const uint8_t extTrust = ex.external.valid ? ex.external.trust : 0;
 
     // SpO2 takes the wrist's own heart rate, which "External Only" keeps out of
-    // the arbitrated one
-    const bool useOptical = touched && ex.optical.valid && ex.optical.bpm != 0 &&
-                            ex.optical.trust != 0;
-    const uint8_t spo2Bpm = useOptical ? ex.optical.bpm : (arbTrust != 0 ? arbBpm : 0);
-    if (spo2Bpm != 0) {
+    // the arbitrated one, or else the strap's. It keeps the time of the sample:
+    // the same one is published every second until it goes stale.
+    const HrSourceArbiter::Reading& spo2Hr = (optBpm != 0 && optTrust != 0) ? ex.optical
+                                                                            : ex.external;
+    if (spo2Hr.bpm != 0 && spo2Hr.trust != 0) {
         OS::MutexCS spo2Lock(mSpo2Mutex);
-        mLastBpm = spo2Bpm;
-        mLastBpmAt = nowMs;
+        mLastBpm = spo2Hr.bpm;
+        mLastBpmAt = spo2Hr.ts;
     }
 
     // 2-field HEART_RATE (arbitrated) for every consumer; 7-field HEART_RATE_EX

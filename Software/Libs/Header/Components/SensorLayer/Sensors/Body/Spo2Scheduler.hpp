@@ -32,6 +32,7 @@ public:
     static constexpr uint32_t kTimeoutMs        = 40u * 1000u;
     static constexpr uint32_t kStillMs          = 10u * 1000u;       ///< Quiet time before a start
     static constexpr uint32_t kUntouchedGraceMs = 5u * 1000u;        ///< Covers the profile switch
+    static constexpr uint32_t kAccelMaxGapMs    = 5u * 1000u;        ///< Batches come every second
     static constexpr uint8_t  kReadings         = 5;                 ///< The last one is reported
 
     /**
@@ -48,7 +49,7 @@ public:
         }
 
         if (mMeasuring) {
-            if (!wanted || isContactLost(now, touched)) {
+            if (!wanted || isContactLost(now, touched) || !isAccelFresh(now)) {
                 finish(now, kRetryMs);
             } else if ((now - mStartedAt) >= kTimeoutMs) {
                 // No lock: likely to fail again, so back off
@@ -73,10 +74,12 @@ public:
     /// A batch of accelerometer samples arrived
     void onAccel(uint32_t now)
     {
-        if (!mHasAccel) {
-            mHasAccel = true;
-            mAccelAt  = now;
+        if (!isAccelFresh(now)) {
+            // First batch, or movement may have been missed in a gap
+            mAccelSince = now;
         }
+        mHasAccel = true;
+        mAccelAt  = now;
     }
 
     /// The accelerometer was off: stillness has to be observed again
@@ -127,8 +130,13 @@ public:
 private:
     bool isStill(uint32_t now) const
     {
-        return mHasAccel && (now - mAccelAt) >= kStillMs &&
+        return isAccelFresh(now) && (now - mAccelSince) >= kStillMs &&
                (!mHasMoved || (now - mMovedAt) >= kStillMs);
+    }
+    /// Without the accelerometer, movement would go unnoticed
+    bool isAccelFresh(uint32_t now) const
+    {
+        return mHasAccel && (now - mAccelAt) <= kAccelMaxGapMs;
     }
     bool isDue(uint32_t now) const { return mWaitMs == 0 || (now - mFinishedAt) >= mWaitMs; }
 
@@ -147,7 +155,8 @@ private:
     uint32_t mFinishedAt = 0;
     uint32_t mWaitMs     = 0;
     uint32_t mMovedAt    = 0;
-    uint32_t mAccelAt    = 0;
+    uint32_t mAccelSince = 0;   ///< Start of the unbroken run of batches
+    uint32_t mAccelAt    = 0;   ///< Latest batch
     uint32_t mBackoffMs  = kRetryMs;
     uint32_t mTouchedAt  = 0;
 };

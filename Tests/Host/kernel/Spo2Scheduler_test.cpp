@@ -9,10 +9,19 @@ namespace
 
 constexpr uint32_t kT0 = 100000;
 
+/// Batches once a second from `from` up to and including `to`
+void feedAccel(Spo2Scheduler& s, uint32_t from, uint32_t to)
+{
+    for (uint32_t left = to - from; left > 0; left -= (left < 1000 ? left : 1000)) {
+        s.onAccel(to - left);
+    }
+    s.onAccel(to);
+}
+
 Spo2Scheduler measuring()
 {
     Spo2Scheduler s;
-    s.onAccel(kT0 - Spo2Scheduler::kStillMs);
+    feedAccel(s, kT0 - Spo2Scheduler::kStillMs, kT0);
     EXPECT_TRUE(s.update(kT0, true, true, true));
     return s;
 }
@@ -22,7 +31,7 @@ Spo2Scheduler measuring()
 TEST(Spo2Scheduler, StartsOnlyWhenWantedWornAndWithAHeartRate)
 {
     Spo2Scheduler s;
-    s.onAccel(kT0 - Spo2Scheduler::kStillMs);
+    feedAccel(s, kT0 - Spo2Scheduler::kStillMs, kT0);
     EXPECT_FALSE(s.update(kT0, false, true, true));
     EXPECT_FALSE(s.update(kT0, true, false, true));
     EXPECT_FALSE(s.update(kT0, true, true, false));
@@ -39,6 +48,7 @@ TEST(Spo2Scheduler, ReportsTheLastReadingThenWaitsForTheInterval)
     EXPECT_FALSE(s.isMeasuring());
 
     const uint32_t due = kT0 + 1000 + Spo2Scheduler::kIntervalMs;
+    feedAccel(s, kT0, due - 1);
     EXPECT_FALSE(s.update(due - 1, true, true, true));
     EXPECT_TRUE(s.update(due, true, true, true));
 }
@@ -51,14 +61,17 @@ TEST(Spo2Scheduler, MovementAbandonsAndHoldsOffUntilStill)
     EXPECT_FALSE(s.onReading(kT0 + 1001, 97.0f));
 
     const uint32_t retry = kT0 + 1000 + Spo2Scheduler::kRetryMs;
+    feedAccel(s, kT0, retry);
     s.onMotion(retry - 1);
     EXPECT_FALSE(s.update(retry, true, true, true));
+    feedAccel(s, retry, retry - 1 + Spo2Scheduler::kStillMs);
     EXPECT_TRUE(s.update(retry - 1 + Spo2Scheduler::kStillMs, true, true, true));
 }
 
 TEST(Spo2Scheduler, GivesUpAfterTheTimeout)
 {
     Spo2Scheduler s = measuring();
+    feedAccel(s, kT0, kT0 + Spo2Scheduler::kTimeoutMs - 1);
     EXPECT_TRUE(s.update(kT0 + Spo2Scheduler::kTimeoutMs - 1, true, true, false));
     EXPECT_FALSE(s.update(kT0 + Spo2Scheduler::kTimeoutMs, true, true, false));
 }
@@ -66,6 +79,7 @@ TEST(Spo2Scheduler, GivesUpAfterTheTimeout)
 TEST(Spo2Scheduler, ToleratesABriefLossOfContactOnly)
 {
     Spo2Scheduler s = measuring();
+    feedAccel(s, kT0, kT0 + Spo2Scheduler::kUntouchedGraceMs);
     EXPECT_TRUE(s.update(kT0 + Spo2Scheduler::kUntouchedGraceMs, true, false, true));
     EXPECT_FALSE(s.update(kT0 + Spo2Scheduler::kUntouchedGraceMs + 1, true, false, true));
 }
@@ -80,7 +94,7 @@ TEST(Spo2Scheduler, SurvivesTheTickWrapping)
 {
     Spo2Scheduler s;
     const uint32_t start = UINT32_MAX - 5;
-    s.onAccel(start - Spo2Scheduler::kStillMs);
+    feedAccel(s, start - Spo2Scheduler::kStillMs, start);
     EXPECT_TRUE(s.update(start, true, true, true));
     EXPECT_TRUE(s.update(start + 100, true, true, true));
 }
@@ -90,7 +104,7 @@ TEST(Spo2Scheduler, NeedsStillnessToHaveBeenObserved)
     Spo2Scheduler s;
     EXPECT_FALSE(s.update(kT0, true, true, true));
 
-    s.onAccel(kT0);
+    feedAccel(s, kT0, kT0 + Spo2Scheduler::kStillMs - 1);
     EXPECT_FALSE(s.update(kT0 + Spo2Scheduler::kStillMs - 1, true, true, true));
     EXPECT_TRUE(s.update(kT0 + Spo2Scheduler::kStillMs, true, true, true));
 
@@ -117,11 +131,27 @@ TEST(Spo2Scheduler, BacksOffAfterEachTimeoutUpToALimit)
 
     for (int i = 0; i < 8; ++i) {
         const uint32_t end = start + Spo2Scheduler::kTimeoutMs;
+        feedAccel(s, start, end);
         EXPECT_FALSE(s.update(end, true, true, true));
+        feedAccel(s, end, end + wait - 1);
         EXPECT_FALSE(s.update(end + wait - 1, true, true, true));
         start = end + wait;
         EXPECT_TRUE(s.update(start, true, true, true));
         wait = (wait * 2 > Spo2Scheduler::kMaxRetryMs) ? Spo2Scheduler::kMaxRetryMs : wait * 2;
     }
     EXPECT_EQ(wait, Spo2Scheduler::kMaxRetryMs);
+}
+
+TEST(Spo2Scheduler, EndsWhenTheAccelerometerGoesSilent)
+{
+    Spo2Scheduler s = measuring();
+    EXPECT_TRUE(s.update(kT0 + Spo2Scheduler::kAccelMaxGapMs, true, true, true));
+    EXPECT_FALSE(s.update(kT0 + Spo2Scheduler::kAccelMaxGapMs + 1, true, true, true));
+
+    // Silent when next due: no start until it is back and stillness was seen again
+    const uint32_t back = kT0 + 2 * Spo2Scheduler::kRetryMs;
+    EXPECT_FALSE(s.update(back, true, true, true));
+    feedAccel(s, back, back + Spo2Scheduler::kStillMs - 1);
+    EXPECT_FALSE(s.update(back + Spo2Scheduler::kStillMs - 1, true, true, true));
+    EXPECT_TRUE(s.update(back + Spo2Scheduler::kStillMs, true, true, true));
 }
